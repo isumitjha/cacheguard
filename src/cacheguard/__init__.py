@@ -7,10 +7,11 @@ from cacheguard import diff, rules
 
 __all__ = ["CacheBust", "CacheGuardWarning", "assert_stable"]
 
-NAMES = {"anthropic": "Anthropic", "openai": "OpenAI"}
+NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemini"}
 MOVE = {
     "anthropic": "move it after the last cache_control breakpoint",
     "openai": "move it to the end of the request",
+    "gemini": "move it to the end of the request",
 }
 
 
@@ -26,9 +27,9 @@ def assert_stable(build, *, provider, between=None):
     """Build a request twice and fail if the part the provider caches is not byte-identical.
 
     `build` takes no arguments and returns the request body: a dict, or an object with
-    `model_dump()`. `provider` is "anthropic" (Messages API) or "openai" (Responses or Chat
-    Completions). `between`, if given, runs after the first build and before the second, for
-    example to move a frozen clock forward.
+    `model_dump()`. `provider` is "anthropic" (Messages API), "openai" (Responses or Chat
+    Completions) or "gemini" (GenerateContent or Interactions). `between`, if given, runs after
+    the first build and before the second, for example to move a frozen clock forward.
     """
     __tracebackhide__ = True
     run(build, provider, between, stacklevel=3)
@@ -37,7 +38,7 @@ def assert_stable(build, *, provider, between=None):
 def run(build, provider, between, stacklevel):
     __tracebackhide__ = True
     if provider not in rules.PROVIDERS:
-        raise ValueError(f"provider must be 'anthropic' or 'openai', not {provider!r}")
+        raise ValueError(f"provider must be 'anthropic', 'openai' or 'gemini', not {provider!r}")
     first = request(build)
     if between is not None:
         between()

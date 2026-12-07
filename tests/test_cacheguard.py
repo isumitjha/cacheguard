@@ -703,8 +703,10 @@ def test_values_that_are_not_json_are_a_clear_error(value, error):
 
 
 def test_bad_arguments():
-    with pytest.raises(ValueError, match="provider must be 'anthropic' or 'openai', not 'gemini'"):
-        assert_stable(anthropic, provider="gemini")
+    with pytest.raises(
+        ValueError, match="provider must be 'anthropic', 'openai' or 'gemini', not 'mistral'"
+    ):
+        assert_stable(anthropic, provider="mistral")
     with pytest.raises(
         TypeError, match="build\\(\\) must return the request body as a dict, not list"
     ):
@@ -869,3 +871,88 @@ def test_more_differences():
 def test_hints_survive_deeply_nested_json_text():
     message = failure(alternate(*(anthropic(system=system("[" * 100_000 + c)) for c in "ab")))
     assert field(message, "at") == "at:     system[0].text, index 100,000"
+
+
+def gemini_rest(**changes):
+    """A GenerateContent REST body."""
+    request = {
+        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "tools": [{"functionDeclarations": [{"name": "get_weather"}, {"name": "search_docs"}]}],
+        "contents": [{"role": "user", "parts": [{"text": "How do refunds work?"}]}],
+        "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "low"}},
+    }
+    return request | changes
+
+
+def gemini_sdk(**changes):
+    """Keyword arguments for the Python SDK's generate_content."""
+    config = {"system_instruction": SYSTEM, "temperature": 0.2, "max_output_tokens": 500}
+    request = {"model": "gemini-3.6-flash", "contents": "How do refunds work?", "config": config}
+    return request | changes
+
+
+def interactions(**changes):
+    request = {
+        "model": "gemini-4-neon",
+        "system_instruction": SYSTEM,
+        "input": "How do refunds work?",
+        "generation_config": {"thinking_level": "high", "temperature": 1},
+        "store": False,
+    }
+    return request | changes
+
+
+@pytest.mark.parametrize("make", [gemini_rest, gemini_sdk, interactions])
+def test_gemini_identical_builds_pass(make):
+    assert_stable(make, provider="gemini")
+
+
+def test_gemini_compares_the_whole_prompt_in_render_order():
+    message = failure(
+        lambda: gemini_rest(
+            systemInstruction={"parts": [{"text": f"Session {new_id()}. {SYSTEM}"}]},
+            contents=[{"role": "user", "parts": [{"text": f"Asked at {new_id()}"}]}],
+        ),
+        "gemini",
+    )
+    assert message.startswith(
+        "Prompt cache buster: two builds of the request differ in the part Gemini caches."
+    )
+    assert field(message, "at") == "at:     systemInstruction.parts[0].text, index 8"
+    assert field(message, "hint").endswith("or move it to the end of the request")
+    assert field(message, "also differs") == "also differs: contents[0].parts[0].text"
+    message = failure(lambda: gemini_sdk(contents=f"Asked at {new_id()}"), "gemini")
+    assert field(message, "at") == "at:     contents, index 9"
+
+
+def test_gemini_settings():
+    message = failure(
+        alternate(
+            gemini_sdk(), gemini_sdk(config=gemini_sdk()["config"] | {"system_instruction": "x"})
+        ),
+        "gemini",
+    )
+    assert field(message, "at") == "at:     config.system_instruction, index 0"
+    levels = (interactions(), interactions(generation_config={"thinking_level": "low"}))
+    message = failure(alternate(*levels), "gemini")
+    assert field(message, "at") == "at:     generation_config.thinking_level, index 0"
+    tools = gemini_rest()["tools"][0]["functionDeclarations"]
+    message = failure(
+        alternate(gemini_rest(), gemini_rest(tools=[{"functionDeclarations": tools[::-1]}])),
+        "gemini",
+    )
+    assert field(message, "at") == "at:     tools[0].functionDeclarations[0]"
+    sampling = {"temperature": 1, "maxOutputTokens": 10, "seed": 3, "topK": 4}
+    config = gemini_rest()["generationConfig"] | sampling
+    assert_stable(
+        alternate(gemini_rest(), gemini_rest(generationConfig=config, labels={"run": "b"})),
+        provider="gemini",
+    )
+    assert_stable(
+        alternate(
+            interactions(),
+            interactions(store=True, stream=True)
+            | {"generation_config": {"thinking_level": "high"}},
+        ),
+        provider="gemini",
+    )

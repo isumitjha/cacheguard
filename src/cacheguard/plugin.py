@@ -8,7 +8,7 @@ from cacheguard import run
 def pytest_addoption(parser):
     parser.addini(
         "cacheguard_provider",
-        "Provider the cacheguard fixture checks when none is passed: anthropic or openai",
+        "Provider the cacheguard fixture checks when none is passed: anthropic, openai or gemini",
         default="",
     )
 

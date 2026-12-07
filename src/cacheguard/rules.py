@@ -5,7 +5,7 @@ import math
 import re
 import sys
 
-PROVIDERS = ("anthropic", "openai")
+PROVIDERS = ("anthropic", "openai", "gemini")
 ABSENT = object()
 # The block index that stands for "the whole item", such as a tool or a message whose marker is
 # not on one of its content blocks.
@@ -45,6 +45,52 @@ OPENAI_PREFIX = (
     "previous_response_id",
     "conversation",
 )
+# Gemini renders model settings, then tools, then the system instruction, then the conversation.
+# Keys are listed in both spellings: the REST API's camelCase and the Python SDK's snake_case.
+GEMINI_ORDER = (
+    "model",
+    "generation_config",
+    "generationConfig",
+    "config",
+    "tools",
+    "tool_config",
+    "toolConfig",
+    "system_instruction",
+    "systemInstruction",
+    "cached_content",
+    "cachedContent",
+    "previous_interaction_id",
+    "contents",
+    "input",
+)
+# Gemini settings that change sampling or output, not the prompt, and SDK-only options.
+GEMINI_IGNORED = {
+    "temperature",
+    "top_p",
+    "topP",
+    "top_k",
+    "topK",
+    "seed",
+    "candidate_count",
+    "candidateCount",
+    "max_output_tokens",
+    "maxOutputTokens",
+    "stop_sequences",
+    "stopSequences",
+    "presence_penalty",
+    "presencePenalty",
+    "frequency_penalty",
+    "frequencyPenalty",
+    "response_logprobs",
+    "responseLogprobs",
+    "logprobs",
+    "labels",
+    "store",
+    "stream",
+    "http_options",
+    "automatic_function_calling",
+}
+GEMINI_SETTINGS = ("generation_config", "generationConfig", "config")
 # GPT-6.2 and later render top-level `instructions` after `input`, outside the cached prefix.
 # Gateways may put their own prefix before the name, as in "openai/gpt-6.2".
 GPT = re.compile(r"(?:[\w.-]+/)?(?:ft:)?gpt-(\d+)(?:\.(\d+))?")
@@ -239,6 +285,19 @@ def openai(request, end, instructions):
     return [*parts, (name, head(get(request, name), end))]
 
 
+def gemini(request):
+    """The whole request without settings that do not change the prompt, in render order."""
+    parts = []
+    keys = [k for k in GEMINI_ORDER if k in request] + [k for k in request if k not in GEMINI_ORDER]
+    for key in keys:
+        value = request[key]
+        if key in GEMINI_SETTINGS and isinstance(value, dict):
+            value = {k: v for k, v in value.items() if k not in GEMINI_IGNORED}
+        if key not in GEMINI_IGNORED:
+            parts.append((key, value))
+    return parts
+
+
 def prefixes(first, second, provider):
     """The cacheable prefix of both requests as (path, value) parts, in the order they render.
 
@@ -254,6 +313,8 @@ def prefixes(first, second, provider):
                 'top-level "cache_control": {"type": "ephemeral"} for automatic caching.'
             )
         return anthropic(first, max(ends)), anthropic(second, max(ends))
+    if provider == "gemini":
+        return gemini(first), gemini(second)
     ends = [end for end in (openai_end(first), openai_end(second)) if end]
     if not ends:
         raise NotCached(
