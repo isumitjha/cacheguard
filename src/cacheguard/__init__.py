@@ -42,12 +42,7 @@ def run(build, provider, between, stacklevel):
     if between is not None:
         between()
     second = request(build)
-    try:
-        prefix, other = rules.prefixes(first, second, provider)
-    except rules.NotCached as error:
-        raise CacheBust(f"Nothing is cached: {error}") from None
-    if found := diff.compare(prefix, other):
-        raise CacheBust(report(provider, found))
+    prefix = check(first, second, provider, "two builds of the request")
     now = datetime.now(UTC)
     if clock := [hit for path, value in prefix for hit in diff.clock_values(value, path, now)]:
         path, text, has_time = next((hit for hit in clock if hit[2]), clock[0])
@@ -66,6 +61,18 @@ def run(build, provider, between, stacklevel):
         )
 
 
+def check(first, second, provider, subject):
+    """The part of two requests that `provider` caches, or CacheBust if they differ in it."""
+    __tracebackhide__ = True
+    try:
+        prefix, other = rules.prefixes(first, second, provider)
+    except rules.NotCached as error:
+        raise CacheBust(f"Nothing is cached: {error}") from None
+    if found := diff.compare(prefix, other):
+        raise CacheBust(report(provider, found, subject))
+    return prefix
+
+
 def request(build):
     built = build()
     data = rules.plain(built)
@@ -76,7 +83,7 @@ def request(build):
     return data
 
 
-def report(provider, found):
+def report(provider, found, subject):
     first = found[0]
     where = first.path if first.offset is None else f"{first.path}, index {first.offset:,}"
     values = (first.first, first.second)
@@ -87,7 +94,7 @@ def report(provider, found):
     )
     shown = [diff.show(value, first.offset, escape) for value in values]
     lines = [
-        f"Prompt cache buster: two builds of the request differ in the part {NAMES[provider]} caches.",
+        f"Prompt cache buster: {subject} differ in the part {NAMES[provider]} caches.",
         f"  at:     {where}",
         f"  first:  {shown[0]}",
         f"  second: {shown[1]}",

@@ -13,6 +13,9 @@ authors = [{ name = "Sumit Jha" }]
 classifiers = ["Framework :: Pytest"]
 dependencies = []
 
+[project.scripts]
+cacheguard = "cacheguard.cli:main"
+
 [project.entry-points.pytest11]
 cacheguard = "cacheguard.plugin"
 
