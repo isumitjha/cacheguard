@@ -94,6 +94,52 @@ def test_prompt_does_not_depend_on_the_clock(cacheguard):
 
 When the two builds match but the cached part holds today's date, or a date and time from today, or a Unix time within a day of now, `cacheguard` emits a `CacheGuardWarning` that names its path: a date costs one cache miss a day, a time one on every request. It recognizes dates with a year: ISO, `05/12/2026` in either order, `5 December 2026` or `Dec 5, 2026`, and `time.ctime()`. A time on its own or a date without a year is not recognized, and a date that is fixed but happens to be today also warns. To fail on these warnings, run pytest with `-W error::cacheguard.CacheGuardWarning`.
 
+### Long enough to cache
+
+A prefix that never changes is still never cached if it is shorter than the model's minimum: the request is processed without caching, and as Anthropic's guide puts it, "no error is returned". To check the length too, pass `count_tokens`, a function that receives the cached part as a request body (the keys of your request, cut where the cached part ends) and returns its length in tokens. Exact counts need the provider's tokenizer, so `cacheguard` does not count them itself. With Anthropic's token counting endpoint, for example:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+
+def count_tokens(body):
+    request = {key: body[key] for key in ("model", "system", "tools", "messages") if key in body}
+    # The endpoint needs a message; when the cached part ends before the messages, this one adds
+    # a few tokens.
+    request.setdefault("messages", [{"role": "user", "content": "Hi"}])
+    return client.messages.count_tokens(**request).input_tokens
+
+
+def test_support_request_is_cached(cacheguard):
+    cacheguard(
+        lambda: build_request("How do refunds work?"),
+        provider="anthropic",
+        count_tokens=count_tokens,
+    )
+```
+
+This calls the API, so it needs an API key and network access; run such tests where both are available. A cached part below the minimum fails:
+
+```console
+E   cacheguard.CacheBust: Too short to cache: the part Anthropic caches is 431 tokens, below the minimum for claude-opus-4-8, 1,024 tokens, so it is never cached.
+```
+
+The minimums come from the providers' guides:
+
+| Provider | Models | Minimum |
+| -------- | ------ | ------- |
+| [Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations) | `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5`, `-5-1` and `-5-2`, `claude-mythos-5`, `-5-1` and `-5-2` | 512 tokens |
+| | `claude-opus-4-8`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-opus-4-1`, `claude-opus-4`, `claude-sonnet-4` | 1,024 tokens |
+| | `claude-opus-4-7`, `claude-mythos-preview` | 2,048 tokens |
+| | `claude-opus-4-6`, `claude-opus-4-5`, `claude-haiku-4-5` | 4,096 tokens |
+| [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching) | GPT-5.6 and later | 1,024 tokens |
+| [Gemini](https://aistudio.google.com/docs/caching) | Gemini 2.5 | 2,048 tokens |
+| | Gemini 3 and 4 | 4,096 tokens |
+
+Models are recognized by their API IDs, with a snapshot date (`claude-opus-4-20250514`, `claude-haiku-4-5@20251001`) or a prefix such as `openai/` or `models/`. For any other model, such as an older GPT model whose minimum OpenAI says varies with the request, a Bedrock model ID or a Gemini REST body without `model`, pass the minimum yourself with `min_tokens`, or the check stops with an error.
+
 ### Comparing logged requests
 
 Some causes only show up between processes, such as the order of a set of strings or an ID made at import time. To find those, or to find why production requests miss the cache, save two request bodies as JSON, exactly as they were passed to the SDK, and compare them with the same rules:
@@ -163,7 +209,6 @@ It accepts GenerateContent bodies in the REST API's camelCase, the Python SDK's 
 - **Only what is in the request.** Tools that the API fetches from MCP servers, stored prompts and other content added on the provider's side are not visible.
 - **Safe side.** Where the rules are unclear, `cacheguard` compares more rather than less, so a few differences that cost nothing are still reported: the whole `thinking` object, although only its mode and budget are rendered; `output_config.effort` left out in one build and set to the model's default in the other; content after OpenAI's last eligible message in implicit mode; and content after a marker that sits inside a `tool_result`.
 - **JSON values, not bytes.** Requests are compared as JSON values, in the order they would be serialised, so key order counts. Whitespace and escaping are left to your SDK, which writes both requests the same way.
-- **Length.** A stable prefix shorter than the model's minimum (512 to 4,096 tokens for Anthropic models, 1,024 for OpenAI's GPT-5.6 and later, 2,048 or 4,096 for Gemini) is still not cached. That is not checked yet.
 - **Provider changes.** The rules above follow the providers' documentation as of December 2026 and may need updating when it changes.
 
 ## Privacy and safety
@@ -180,10 +225,6 @@ uv run pytest
 ```
 
 Tests build requests in memory, and the plugin is tested with pytest's `pytester`. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- A check that the cached part reaches the model's minimum cacheable length
 
 ## License
 

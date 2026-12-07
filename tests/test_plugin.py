@@ -72,3 +72,20 @@ def test_fixture_warnings_point_at_the_test(pytester):
     result.stdout.fnmatch_lines(
         ["*/test_fixture_warnings_point_at_the_test.py:6: CacheGuardWarning: *"]
     )
+
+
+def test_fixture_checks_the_length(pytester):
+    pytester.makepyfile(
+        """
+        def test_short(cacheguard):
+            build = lambda: {"model": "gpt-6.2", "input": "Hi"}
+            cacheguard(build, provider="openai", count_tokens=lambda body: 3)
+        """
+    )
+    result = pytester.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "E*CacheBust: Too short to cache: * 3 tokens, below the minimum for gpt-6.2, 1,024 tokens*"
+        ]
+    )
