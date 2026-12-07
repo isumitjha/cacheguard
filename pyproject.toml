@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "isumitjha-cacheguard"
+version = "0.1.0"
+description = "Catch prompt-cache busters in your tests: build an LLM request twice and check that its cacheable prefix is identical"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT"
+authors = [{ name = "Sumit Jha" }]
+classifiers = ["Framework :: Pytest"]
+dependencies = []
+
+[project.entry-points.pytest11]
+cacheguard = "cacheguard.plugin"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.17", "ty>=1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cacheguard"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "SIM", "UP"]
