@@ -94,6 +94,34 @@ def test_prompt_does_not_depend_on_the_clock(cacheguard):
 
 When the two builds match but the cached part holds today's date, or a date and time from today, or a Unix time within a day of now, `cacheguard` emits a `CacheGuardWarning` that names its path: a date costs one cache miss a day, a time one on every request. It recognizes dates with a year: ISO, `05/12/2026` in either order, `5 December 2026` or `Dec 5, 2026`, and `time.ctime()`. A time on its own or a date without a year is not recognized, and a date that is fixed but happens to be today also warns. To fail on these warnings, run pytest with `-W error::cacheguard.CacheGuardWarning`.
 
+### Comparing logged requests
+
+Some causes only show up between processes, such as the order of a set of strings or an ID made at import time. To find those, or to find why production requests miss the cache, save two request bodies as JSON, exactly as they were passed to the SDK, and compare them with the same rules:
+
+```console
+$ cacheguard diff --provider anthropic worker-1.json worker-2.json
+Prompt cache buster: worker-1.json and worker-2.json differ in the part Anthropic caches.
+  at:     tools[0].input_schema.properties.unit.enum[0]
+  first:  "celsius"
+  second: "kelvin"
+  hint:   the same items in a different order, such as a set or dict turned into a list; sort them
+$ echo $?
+1
+```
+
+`first` is the first file and `second` the second; either one can be `-` for standard input. Differences after the cached part are ignored, so two requests with different questions after the last breakpoint are the same:
+
+```console
+$ cacheguard diff -p anthropic monday.json tuesday.json
+monday.json and tuesday.json are the same in the part Anthropic caches.
+```
+
+| Exit code | Meaning |
+| --------- | ------- |
+| 0 | The cached part is the same |
+| 1 | It differs, or nothing is cached |
+| 2 | A file cannot be read, is not UTF-8 JSON or is not a JSON object, or the requests are nested too deeply to compare |
+
 ## What is compared
 
 Only the part of the request that the provider caches, following its documentation as of December 2026.
@@ -122,7 +150,7 @@ With `"prompt_cache_options": {"mode": "explicit"}`, only `input` or `messages` 
 
 ## Limits
 
-- **Values fixed per process.** Both builds run in the same process, so anything created once per process comes out the same in both: an ID made at import time, the process start time, or the order of a set of strings, which changes between processes with Python's hash randomization. Sort sets before they reach a prompt, and keep per-process values out of the cached part.
+- **Values fixed per process.** Both builds run in the same process, so anything created once per process comes out the same in both: an ID made at import time, the process start time, or the order of a set of strings, which changes between processes with Python's hash randomization. Sort sets before they reach a prompt, keep per-process values out of the cached part, and compare requests from two processes with `cacheguard diff`.
 - **Only what is in the request.** Tools that the API fetches from MCP servers, stored prompts and other content added on the provider's side are not visible.
 - **Safe side.** Where the rules are unclear, `cacheguard` compares more rather than less, so a few differences that cost nothing are still reported: the whole `thinking` object, although only its mode and budget are rendered; `output_config.effort` left out in one build and set to the model's default in the other; content after OpenAI's last eligible message in implicit mode; and content after a marker that sits inside a `tool_result`.
 - **JSON values, not bytes.** Requests are compared as JSON values, in the order they would be serialised, so key order counts. Whitespace and escaping are left to your SDK, which writes both requests the same way.
@@ -146,7 +174,6 @@ Tests build requests in memory, and the plugin is tested with pytest's `pytester
 
 ## Roadmap
 
-- A `cacheguard diff` command that compares two logged request bodies with the same rules
 - A check that the cached part reaches the model's minimum cacheable length
 - Gemini support
 
