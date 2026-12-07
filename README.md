@@ -3,7 +3,7 @@
 [![CI](https://github.com/isumitjha/cacheguard/actions/workflows/ci.yml/badge.svg)](https://github.com/isumitjha/cacheguard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Anthropic and OpenAI only serve a request from their prompt cache when its start is byte-for-byte the same as an earlier request's. A timestamp or session ID in the system prompt, `json.dumps` without `sort_keys=True`, a set turned into a list, or tools listed in a different order make every request a full-price cache miss, and nothing fails: you find out later, when `cache_read_input_tokens` stays at zero on the bill. [This write-up](https://dev.to/jacksonxly/your-cachereadinputtokens-is-zero-here-is-what-silently-did-it-30gh) lists the usual culprits; the providers only diagnose them after a paid call.
+Anthropic, OpenAI and Gemini only serve a request from their prompt cache when its start is byte-for-byte the same as an earlier request's. A timestamp or session ID in the system prompt, `json.dumps` without `sort_keys=True`, a set turned into a list, or tools listed in a different order make every request a full-price cache miss, and nothing fails: you find out later, when `cache_read_input_tokens` stays at zero on the bill. [This write-up](https://dev.to/jacksonxly/your-cachereadinputtokens-is-zero-here-is-what-silently-did-it-30gh) lists the usual culprits; the providers only diagnose them after a paid call.
 
 `cacheguard` finds them in your test suite. It builds the request twice, takes the part the provider caches, and fails with the first difference: where it is, both values and the likely cause. It makes no network calls, needs no API key or provider SDK, and works with the request body you pass to any SDK.
 
@@ -53,7 +53,7 @@ E     hint:   the same tools in a different order; sort the tool list, for examp
 
 The hints cover values that look like timestamps, UUIDs or random IDs; the same text in another Unicode normalization; lists, dict keys or JSON text in a different order, or JSON written with other spacing; ints that became floats; `cache_control` markers in different places; and a build that adds to shared state, such as a module-level message list, so that the second request is longer.
 
-`provider` is `"anthropic"` for the Messages API, or `"openai"` for the Responses or Chat Completions API. The build function takes no arguments; wrap yours in a `lambda` or `functools.partial`. It can return a dict or an object with `model_dump()`, and objects with `model_dump()` anywhere inside, such as response content blocks put back into the history, are converted the way pydantic writes JSON. Parameters set to the SDKs' `NOT_GIVEN` or `omit` are left out, as the SDKs do. A value that is not JSON, such as a `datetime`, a set or `nan`, is a `TypeError` that names its path.
+`provider` is `"anthropic"` for the Messages API, `"openai"` for the Responses or Chat Completions API, or `"gemini"` for the Gemini API's GenerateContent or Interactions API. The build function takes no arguments; wrap yours in a `lambda` or `functools.partial`. It can return a dict or an object with `model_dump()`, and objects with `model_dump()` anywhere inside, such as response content blocks put back into the history, are converted the way pydantic writes JSON. Parameters set to the SDKs' `NOT_GIVEN` or `omit` are left out, as the SDKs do. A value that is not JSON, such as a `datetime`, a set or `nan`, is a `TypeError` that names its path.
 
 ### The pytest fixture
 
@@ -148,13 +148,22 @@ The [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-
 
 With `"prompt_cache_options": {"mode": "explicit"}`, only `input` or `messages` up to and including the last content block of a message with a `prompt_cache_breakpoint` is compared, since content after it "is processed at the uncached input-token rate". If no block has one, the check fails with "Nothing is cached". `tool_choice`, which the guide recommends over removing tools, `temperature`, output limits, `metadata` and `store` are not compared.
 
+### Gemini
+
+The [context caching guide](https://aistudio.google.com/docs/caching) says implicit caching "is enabled by default on all Gemini 2.5 and newer models" and matches request prefixes, with no breakpoints to place. For Gemini 4 it gives the order requests are serialized in, from the top: model configuration such as `thinking_level`, tools, the system instruction, then the conversation, and it lists what breaks the prefix, including a changed `thinking_level`, reordered tools, timestamps or session IDs in the system instruction, and JSON keys in a different order. So `cacheguard` compares the whole request, for every Gemini model, in that order:
+
+- `model`; the generation config, as `generation_config`, `generationConfig` or the Python SDK's `config` (which also holds the system instruction, tools and cached content there); `tools` and `tool_config`; `system_instruction`; `cached_content` and `previous_interaction_id`; then `contents` or `input`.
+- Any other key, such as safety settings, to be safe.
+
+It accepts GenerateContent bodies in the REST API's camelCase, the Python SDK's `generate_content` arguments, and Interactions API requests. Settings that change sampling or output rather than the prompt are not compared: `temperature`, `top_p`, `top_k`, `seed`, `candidate_count`, `max_output_tokens`, `stop_sequences`, presence and frequency penalties, logprobs, `labels`, `store`, `stream`, and the SDK's own `http_options` and `automatic_function_calling`.
+
 ## Limits
 
 - **Values fixed per process.** Both builds run in the same process, so anything created once per process comes out the same in both: an ID made at import time, the process start time, or the order of a set of strings, which changes between processes with Python's hash randomization. Sort sets before they reach a prompt, keep per-process values out of the cached part, and compare requests from two processes with `cacheguard diff`.
 - **Only what is in the request.** Tools that the API fetches from MCP servers, stored prompts and other content added on the provider's side are not visible.
 - **Safe side.** Where the rules are unclear, `cacheguard` compares more rather than less, so a few differences that cost nothing are still reported: the whole `thinking` object, although only its mode and budget are rendered; `output_config.effort` left out in one build and set to the model's default in the other; content after OpenAI's last eligible message in implicit mode; and content after a marker that sits inside a `tool_result`.
 - **JSON values, not bytes.** Requests are compared as JSON values, in the order they would be serialised, so key order counts. Whitespace and escaping are left to your SDK, which writes both requests the same way.
-- **Length.** A stable prefix shorter than the model's minimum (512 to 4,096 tokens for Anthropic models, 1,024 for OpenAI's GPT-5.6 and later) is still not cached. That is not checked yet.
+- **Length.** A stable prefix shorter than the model's minimum (512 to 4,096 tokens for Anthropic models, 1,024 for OpenAI's GPT-5.6 and later, 2,048 or 4,096 for Gemini) is still not cached. That is not checked yet.
 - **Provider changes.** The rules above follow the providers' documentation as of December 2026 and may need updating when it changes.
 
 ## Privacy and safety
@@ -175,7 +184,6 @@ Tests build requests in memory, and the plugin is tested with pytest's `pytester
 ## Roadmap
 
 - A check that the cached part reaches the model's minimum cacheable length
-- Gemini support
 
 ## License
 

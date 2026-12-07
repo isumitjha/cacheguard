@@ -93,8 +93,8 @@ def test_bad_arguments(capsys):
     assert raised.value.code == 2
     assert "only one of the two requests can come from standard input" in capsys.readouterr().err
     with pytest.raises(SystemExit):
-        main(["diff", "-p", "gemini", "a.json", "b.json"])
-    assert "invalid choice: 'gemini'" in capsys.readouterr().err
+        main(["diff", "-p", "mistral", "a.json", "b.json"])
+    assert "invalid choice: 'mistral'" in capsys.readouterr().err
 
 
 def test_console_script_is_installed():
