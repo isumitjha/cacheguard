@@ -4,6 +4,8 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - `cacheguard diff --provider NAME FIRST SECOND` compares two request bodies saved as JSON with the same rules and report as `assert_stable`. It exits 0 when the cached part is the same, 1 when it differs or nothing is cached, and 2 for a file that cannot be read or is not a JSON object, or requests nested too deeply to compare; either file can be `-` for standard input.
