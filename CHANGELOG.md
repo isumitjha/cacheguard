@@ -8,6 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - `cacheguard diff --provider NAME FIRST SECOND` compares two request bodies saved as JSON with the same rules and report as `assert_stable`. It exits 0 when the cached part is the same, 1 when it differs or nothing is cached, and 2 for a file that cannot be read or is not a JSON object, or requests nested too deeply to compare; either file can be `-` for standard input.
 - `provider="gemini"` checks Gemini API requests: GenerateContent bodies (REST or the Python SDK's arguments) and Interactions API requests. The whole request is compared in the order Gemini serializes it, without the settings that only change sampling or output, such as `temperature` and `max_output_tokens`.
+- `count_tokens` for `assert_stable` and the fixture: a function that counts the tokens of the cached part, which then must reach the model's documented minimum cacheable length (built in for the Anthropic, OpenAI and Gemini models their guides list) or `min_tokens`.
 
 ## [0.1.0]
 

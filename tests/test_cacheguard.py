@@ -7,7 +7,7 @@ from enum import Enum, IntEnum
 
 import pytest
 
-from cacheguard import CacheBust, CacheGuardWarning, assert_stable
+from cacheguard import NAMES, CacheBust, CacheGuardWarning, assert_stable
 
 SYSTEM = "You answer questions about the Acme billing API. Be brief and quote the docs. " * 8
 MARK = {"cache_control": {"type": "ephemeral"}}
@@ -956,3 +956,94 @@ def test_gemini_settings():
         ),
         provider="gemini",
     )
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "minimum"),
+    [
+        ("anthropic", "claude-opus-5-5", 512),
+        ("anthropic", "claude-sonnet-4-6", 1024),
+        ("anthropic", "claude-opus-4-20250514", 1024),
+        ("anthropic", "claude-opus-4-1-20250805", 1024),
+        ("anthropic", "claude-opus-4-7", 2048),
+        ("anthropic", "claude-haiku-4-5@20251001", 4096),
+        ("openai", "gpt-5.6", 1024),
+        ("openai", "openai/gpt-6.2-sol", 1024),
+        ("gemini", "gemini-2.5-flash", 2048),
+        ("gemini", "models/gemini-3.6-flash", 4096),
+        ("gemini", "gemini-4-neon", 4096),
+    ],
+)
+def test_documented_minimums(provider, model, minimum):
+    make = {"anthropic": anthropic, "openai": responses, "gemini": gemini_sdk}[provider]
+    assert_stable(lambda: make(model=model), provider=provider, count_tokens=lambda body: minimum)
+    message = failure(lambda: make(model=model), provider, count_tokens=lambda body: minimum - 1)
+    assert message.endswith(
+        f"is {minimum - 1:,} tokens, below the minimum for {model}, {minimum:,} tokens, so it is "
+        "never cached."
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("anthropic", "claude-sonnet-4-5"),
+        ("anthropic", "anthropic.claude-opus-5-5"),
+        ("openai", "gpt-5.5"),
+        ("openai", "my-azure-deployment"),
+        ("gemini", "gemini-2.0-flash"),
+        ("gemini", None),
+    ],
+)
+def test_models_without_a_documented_minimum(provider, model):
+    make = {"anthropic": anthropic, "openai": responses, "gemini": gemini_sdk}[provider]
+    with pytest.raises(
+        ValueError,
+        match=f"no documented minimum cacheable length for the model {model!r}; pass min_tokens",
+    ):
+        assert_stable(lambda: make(model=model), provider=provider, count_tokens=lambda body: 5000)
+    message = failure(
+        lambda: make(model=model), provider, count_tokens=lambda body: 99, min_tokens=100
+    )
+    assert message == (
+        f"Too short to cache: the part {NAMES[provider]} caches is 99 "
+        "tokens, below the minimum given, 100 tokens, so it is never cached."
+    )
+
+
+def test_count_tokens_receives_the_cached_part():
+    bodies = []
+
+    def count(body):
+        bodies.append(body)
+        return 600
+
+    assert_stable(
+        lambda: anthropic(output_config={"effort": "high"}),
+        provider="anthropic",
+        count_tokens=count,
+    )
+    assert bodies == [
+        {
+            "model": "claude-opus-5-5",
+            "output_config": {"effort": "high"},
+            "tools": [WEATHER, SEARCH],
+            "system": system(SYSTEM),
+        }
+    ]
+    bodies.clear()
+    assert_stable(chat, provider="openai", count_tokens=count, min_tokens=1)
+    assert bodies == [chat(model="gpt-5.5")]
+
+
+def test_count_tokens_errors():
+    with pytest.raises(TypeError, match="count_tokens must return the number of tokens, not 'x'"):
+        assert_stable(anthropic, provider="anthropic", count_tokens=lambda body: "x")
+    with pytest.raises(ValueError, match="min_tokens needs count_tokens"):
+        assert_stable(anthropic, provider="anthropic", min_tokens=100)
+    with pytest.raises(CacheBust, match="^Prompt cache buster"):
+        assert_stable(
+            lambda: anthropic(system=system(new_id())),
+            provider="anthropic",
+            count_tokens=lambda body: pytest.fail("counted a request that is not stable"),
+        )

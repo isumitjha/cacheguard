@@ -96,6 +96,42 @@ GEMINI_SETTINGS = ("generation_config", "generationConfig", "config")
 GPT = re.compile(r"(?:[\w.-]+/)?(?:ft:)?gpt-(\d+)(?:\.(\d+))?")
 
 
+# The shortest prefix each guide says can be cached, in tokens.
+ANTHROPIC_MINIMUM = {
+    **dict.fromkeys(
+        (
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-fable-5-1",
+            "claude-mythos-5-1",
+            "claude-opus-5-5",
+            "claude-opus-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5",
+            "claude-mythos-5",
+            "claude-haiku-5-5",
+        ),
+        512,
+    ),
+    **dict.fromkeys(
+        (
+            "claude-opus-4-8",
+            "claude-sonnet-5",
+            "claude-sonnet-4-6",
+            "claude-opus-4-1",
+            "claude-opus-4",
+            "claude-sonnet-4",
+        ),
+        1024,
+    ),
+    **dict.fromkeys(("claude-mythos-preview", "claude-opus-4-7"), 2048),
+    **dict.fromkeys(("claude-opus-4-6", "claude-opus-4-5", "claude-haiku-4-5"), 4096),
+}
+# An Anthropic model ID, with an optional snapshot date as on Anthropic's API or Vertex AI.
+ANTHROPIC_MODEL = re.compile(r"(claude-[a-z0-9-]+?)(?:-\d{8}|@\d{8})?")
+GEMINI = re.compile(r"(?:models/)?gemini-(\d+)(?:\.(\d+))?")
+
+
 class NotCached(Exception):
     """The request turns caching off or marks nothing to cache."""
 
@@ -272,9 +308,8 @@ def openai_end(request):
 
 
 def instructions_after_input(request):
-    model = request.get("model")
-    found = GPT.match(model) if isinstance(model, str) else None
-    return found is not None and (int(found[1]), int(found[2] or 0)) >= (6, 2)
+    version = gpt_version(request.get("model"))
+    return version is not None and version >= (6, 2)
 
 
 def openai(request, end, instructions):
@@ -296,6 +331,40 @@ def gemini(request):
         if key not in GEMINI_IGNORED:
             parts.append((key, value))
     return parts
+
+
+def gpt_version(model):
+    found = GPT.match(model) if isinstance(model, str) else None
+    return (int(found[1]), int(found[2] or 0)) if found else None
+
+
+def minimum_tokens(provider, model):
+    """The documented minimum cacheable length for `model`, or None if the guide gives none."""
+    if not isinstance(model, str):
+        return None
+    if provider == "anthropic":
+        found = ANTHROPIC_MODEL.fullmatch(model)
+        return ANTHROPIC_MINIMUM.get(found[1]) if found else None
+    if provider == "openai":
+        version = gpt_version(model)
+        return 1024 if version and version >= (5, 6) else None
+    found = GEMINI.match(model)
+    version = (int(found[1]), int(found[2] or 0)) if found else None
+    return 2048 if version == (2, 5) else 4096 if version and version[0] in (3, 4) else None
+
+
+def body(parts):
+    """The parts of a prefix as a request body, without the counts that are not request keys."""
+    request = {}
+    for path, value in parts:
+        if value is ABSENT or " " in path:
+            continue
+        *parents, key = path.split(".")
+        target = request
+        for parent in parents:
+            target = target.setdefault(parent, {})
+        target[key] = value
+    return request
 
 
 def prefixes(first, second, provider):

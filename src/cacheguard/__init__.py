@@ -23,22 +23,28 @@ class CacheGuardWarning(UserWarning):
     """The cacheable prefix holds something that looks like the current time or date."""
 
 
-def assert_stable(build, *, provider, between=None):
+def assert_stable(build, *, provider, between=None, count_tokens=None, min_tokens=None):
     """Build a request twice and fail if the part the provider caches is not byte-identical.
 
     `build` takes no arguments and returns the request body: a dict, or an object with
     `model_dump()`. `provider` is "anthropic" (Messages API), "openai" (Responses or Chat
     Completions) or "gemini" (GenerateContent or Interactions). `between`, if given, runs after
     the first build and before the second, for example to move a frozen clock forward.
+
+    `count_tokens`, if given, receives the cached part as a request body and returns its length
+    in tokens; the check then also fails if that is below the model's documented minimum, or
+    below `min_tokens` if given.
     """
     __tracebackhide__ = True
-    run(build, provider, between, stacklevel=3)
+    run(build, provider, between, count_tokens, min_tokens, stacklevel=3)
 
 
-def run(build, provider, between, stacklevel):
+def run(build, provider, between, count_tokens, min_tokens, stacklevel):
     __tracebackhide__ = True
     if provider not in rules.PROVIDERS:
         raise ValueError(f"provider must be 'anthropic', 'openai' or 'gemini', not {provider!r}")
+    if min_tokens is not None and count_tokens is None:
+        raise ValueError("min_tokens needs count_tokens to count the cached part")
     first = request(build)
     if between is not None:
         between()
@@ -59,6 +65,26 @@ def run(build, provider, between, stacklevel):
             "forward in `between` to see the difference.",
             CacheGuardWarning,
             stacklevel=stacklevel,
+        )
+    if count_tokens is not None:
+        check_length(first.get("model"), prefix, provider, count_tokens, min_tokens)
+
+
+def check_length(model, prefix, provider, count_tokens, min_tokens):
+    __tracebackhide__ = True
+    minimum = rules.minimum_tokens(provider, model) if min_tokens is None else min_tokens
+    if minimum is None:
+        raise ValueError(
+            f"no documented minimum cacheable length for the model {model!r}; pass min_tokens"
+        )
+    tokens = count_tokens(rules.body(prefix))
+    if not isinstance(tokens, int) or isinstance(tokens, bool):
+        raise TypeError(f"count_tokens must return the number of tokens, not {tokens!r}")
+    if tokens < minimum:
+        source = f"the minimum for {model}" if min_tokens is None else "the minimum given"
+        raise CacheBust(
+            f"Too short to cache: the part {NAMES[provider]} caches is {tokens:,} tokens, below "
+            f"{source}, {minimum:,} tokens, so it is never cached."
         )
 
 
